@@ -28,7 +28,7 @@ meshycrm export calendar --from YYYY-MM-DD --to YYYY-MM-DD [--output path.ics]
 meshycrm tui [--once]
 ```
 
-Private Markdown drafts and private notes require `MESHYCRM_PROTECTION_PASSPHRASE` before import, review, or acceptance. `MESHYCRM_SCOPE` can set the default scope when `--scope` is omitted. Query and export paths omit private content unless `--scope` includes `private` and the provider can reveal it.
+Private Markdown drafts and private notes require `MESHYCRM_PROTECTION_PASSPHRASE` before import, review, or acceptance. The passphrase can be supplied by the process environment or by `.meshycrm/env` in `KEY=value` form. `MESHYCRM_SCOPE` can set the default scope when `--scope` is omitted. Query and export paths omit private content unless `--scope` includes `private` and the provider can reveal it. Private contact lookup keys are derived from the same protection secret, so private name de-duplication also requires the provider.
 
 `query follow-ups` returns `id`, `contact_id`, `contact`, `kind`, `date`, and `label` so agents can chain directly into `contacts view <contact_id>`.
 

@@ -13,7 +13,7 @@ just run import markdown --file testdata/markdown/teammate.md
 just run drafts list
 ```
 
-By default the CLI stores data in `.meshycrm/meshycrm.sqlite`. Set `MESHYCRM_DB` or pass `--db <path>` to use another store. Set `MESHYCRM_SCOPE` or pass `--scope public,professional[,private]` to choose an access policy. Private Markdown import and private note acceptance require `MESHYCRM_PROTECTION_PASSPHRASE`; without it, private content fails before drafts or canonical records are written.
+By default the CLI stores data in `.meshycrm/meshycrm.sqlite`. Set `MESHYCRM_DB` or pass `--db <path>` to use another store. Set `MESHYCRM_SCOPE` or pass `--scope public,professional[,private]` to choose an access policy. Private Markdown import and private note acceptance require `MESHYCRM_PROTECTION_PASSPHRASE`; without it, private content fails before drafts or canonical records are written. The passphrase may come from the process environment or from `.meshycrm/env`.
 
 ## CLI Shape
 

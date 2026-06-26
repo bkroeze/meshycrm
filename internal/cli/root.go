@@ -176,7 +176,7 @@ func parseGlobalFlags(rt Runtime) (contextConfig, []string, error) {
 
 func withCommandContext(ctx context.Context, rt Runtime, cfg contextConfig, fn func(commandContext) int) int {
 	var provider core.ProtectionProvider
-	if passphrase := rt.Env("MESHYCRM_PROTECTION_PASSPHRASE"); passphrase != "" {
+	if passphrase := configValue(rt, "MESHYCRM_PROTECTION_PASSPHRASE"); passphrase != "" {
 		p, err := core.NewPassphraseProtection(passphrase)
 		if err != nil {
 			writeError(rt.Stdout, "could not configure protection provider", []string{"Set MESHYCRM_PROTECTION_PASSPHRASE to a non-empty value"}, 1)
@@ -200,6 +200,41 @@ func withCommandContext(ctx context.Context, rt Runtime, cfg contextConfig, fn f
 		query:   query.New(store),
 	}
 	return fn(cc)
+}
+
+func configValue(rt Runtime, key string) string {
+	if value := rt.Env(key); value != "" {
+		return value
+	}
+	values, err := readEnvFile(filepath.Join(rt.Cwd, ".meshycrm", "env"))
+	if err != nil {
+		return ""
+	}
+	return values[key]
+}
+
+func readEnvFile(path string) (map[string]string, error) {
+	body, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	values := map[string]string{}
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, value, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		key = strings.TrimSpace(key)
+		if key == "" {
+			continue
+		}
+		values[key] = strings.Trim(strings.TrimSpace(value), `"'`)
+	}
+	return values, nil
 }
 
 func commandHome(ctx context.Context, cc commandContext) int {

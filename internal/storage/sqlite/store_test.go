@@ -2,7 +2,9 @@ package sqlite
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"os"
 	"strings"
@@ -405,6 +407,52 @@ func TestPrivateContactFieldsAreStoredProtectedAndRedactedWithoutProvider(t *tes
 	}
 	if len(defaultContacts) != 0 {
 		t.Fatalf("private contact leaked into default policy: %#v", defaultContacts)
+	}
+}
+
+func TestPrivateContactNameKeyUsesProtectionSecret(t *testing.T) {
+	ctx := context.Background()
+	provider, err := core.NewPassphraseProtection("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := t.TempDir() + "/meshycrm.sqlite"
+	store, err := Open(ctx, path, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contact := core.Contact{ID: "contact_private_lookup", Kind: core.ContactPerson, Name: "Sensitive Name", Access: core.AccessPrivate, CreatedAt: time.Now()}
+	if err := store.SaveContact(ctx, contact); err != nil {
+		t.Fatal(err)
+	}
+	var nameKey string
+	if err := store.db.QueryRowContext(ctx, `SELECT name_key FROM contacts WHERE id = ?`, contact.ID).Scan(&nameKey); err != nil {
+		t.Fatal(err)
+	}
+	plain := sha256.Sum256([]byte(strings.ToLower(core.NormalizeName(contact.Name))))
+	if nameKey == hex.EncodeToString(plain[:]) {
+		t.Fatalf("private name_key used unsalted digest: %q", nameKey)
+	}
+	if !strings.HasPrefix(nameKey, "private:v1:") {
+		t.Fatalf("private name_key did not use protected lookup envelope: %q", nameKey)
+	}
+	found, err := store.FindContactByName(ctx, contact.Name, core.AccessPrivate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found.ID != contact.ID || found.Name != contact.Name {
+		t.Fatalf("private lookup with configured secret returned %#v", found)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	if _, err := reopened.FindContactByName(ctx, contact.Name, core.AccessPrivate); !errors.Is(err, core.ErrProtectionProviderRequired) {
+		t.Fatalf("private lookup without provider error = %v", err)
 	}
 }
 

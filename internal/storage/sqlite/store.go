@@ -81,7 +81,10 @@ func (s *Store) SaveContact(ctx context.Context, contact core.Contact) error {
 	if err := contact.Validate(); err != nil {
 		return err
 	}
-	nameKey := contactNameKey(contact.Name)
+	nameKey, err := s.contactNameKey(contact.Name, contact.Access)
+	if err != nil {
+		return err
+	}
 	name := contact.Name
 	summary := contact.Summary
 	if contactHasPrivateContent(contact) {
@@ -114,9 +117,13 @@ func (s *Store) FindContactByName(ctx context.Context, name string, access core.
 	if access == "" {
 		access = core.AccessProfessional
 	}
+	nameKey, err := s.contactNameKey(name, access)
+	if err != nil {
+		return core.Contact{}, err
+	}
 	var c core.Contact
 	var created string
-	err := s.queryRow(ctx, `SELECT id, kind, name, summary, access, created_at FROM contacts WHERE (name_key = ? OR lower(name) = lower(?)) AND access = ?`, contactNameKey(name), name, access).
+	err = s.queryRow(ctx, `SELECT id, kind, name, summary, access, created_at FROM contacts WHERE (name_key = ? OR lower(name) = lower(?)) AND access = ?`, nameKey, name, access).
 		Scan(&c.ID, &c.Kind, &c.Name, &c.Summary, &c.Access, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return core.Contact{}, core.ErrNotFound
@@ -749,7 +756,28 @@ func (s *Store) revealContact(ctx context.Context, contact core.Contact) (core.C
 	return contact, nil
 }
 
-func contactNameKey(name string) string {
+const privateContactNameKeyPurpose = "meshycrm:contact-name-key:v1"
+
+func (s *Store) contactNameKey(name string, access core.AccessScope) (string, error) {
+	normalized := strings.ToLower(core.NormalizeName(name))
+	if access == core.AccessPrivate {
+		if s.protection == nil {
+			return "", core.ErrProtectionProviderRequired
+		}
+		lookup, ok := s.protection.(core.LookupKeyProvider)
+		if !ok {
+			return "", core.ErrProtectionProviderRequired
+		}
+		key, err := lookup.LookupKey(privateContactNameKeyPurpose, normalized)
+		if err != nil {
+			return "", err
+		}
+		return "private:" + key, nil
+	}
+	return publicContactNameKey(normalized), nil
+}
+
+func publicContactNameKey(name string) string {
 	normalized := strings.ToLower(core.NormalizeName(name))
 	sum := sha256.Sum256([]byte(normalized))
 	return hex.EncodeToString(sum[:])

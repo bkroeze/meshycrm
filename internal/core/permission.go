@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -89,6 +91,10 @@ type ProtectionProvider interface {
 	Reveal(ctx context.Context, protected string) (string, error)
 }
 
+type LookupKeyProvider interface {
+	LookupKey(purpose string, plaintext string) (string, error)
+}
+
 type PassphraseProtection struct {
 	key [32]byte
 }
@@ -145,4 +151,15 @@ func (p *PassphraseProtection) Reveal(_ context.Context, protected string) (stri
 		return "", err
 	}
 	return string(plaintext), nil
+}
+
+func (p *PassphraseProtection) LookupKey(purpose string, plaintext string) (string, error) {
+	if strings.TrimSpace(purpose) == "" {
+		return "", fmt.Errorf("%w: lookup key purpose is required", ErrInvalid)
+	}
+	mac := hmac.New(sha256.New, p.key[:])
+	_, _ = mac.Write([]byte(purpose))
+	_, _ = mac.Write([]byte{0})
+	_, _ = mac.Write([]byte(plaintext))
+	return "v1:" + hex.EncodeToString(mac.Sum(nil)), nil
 }
