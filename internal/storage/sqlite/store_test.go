@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bkroeze/meshycrm/internal/app"
 	"github.com/bkroeze/meshycrm/internal/core"
 	md "github.com/bkroeze/meshycrm/internal/importer/markdown"
 )
@@ -303,6 +304,54 @@ func TestPrivateAcceptedSourceMetadataIsStoredProtected(t *testing.T) {
 	}
 	if len(dates) != 1 || dates[0].ContextNoteTitle != sourceAnchor || dates[0].Provenance.SourcePath != sourcePath || dates[0].Provenance.SourceAnchor != sourceAnchor || dates[0].Provenance.SourceExcerpt != sourceExcerpt {
 		t.Fatalf("date provenance did not reveal: %#v", dates)
+	}
+}
+
+func TestPrivateAcceptedMarkdownNoteTitleIsStoredProtected(t *testing.T) {
+	ctx := context.Background()
+	provider, err := core.NewPassphraseProtection("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(ctx, t.TempDir()+"/meshycrm.sqlite", provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	content, err := os.ReadFile("../../../testdata/markdown/private.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	application := app.New(store)
+	application.Now = func() time.Time { return time.Date(2026, 6, 25, 0, 0, 0, 0, time.UTC) }
+	draft, err := md.DraftFromMarkdown("private.md", content, application.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err = application.SaveDraft(ctx, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := application.AcceptDraft(ctx, draft.ID, app.DraftEdits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(accepted.Notes) != 1 {
+		t.Fatalf("accepted notes = %#v", accepted.Notes)
+	}
+	var rawTitle string
+	if err := store.db.QueryRowContext(ctx, `SELECT title FROM notes WHERE id = ?`, accepted.Notes[0].ID).Scan(&rawTitle); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rawTitle, draft.SourceTitle) || strings.Contains(rawTitle, accepted.Notes[0].Title) {
+		t.Fatalf("private markdown note title stored in plaintext: %q", rawTitle)
+	}
+	notes, err := store.ListNotes(ctx, accepted.Notes[0].ContactID, core.PrivatePolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 1 || notes[0].Title != accepted.Notes[0].Title {
+		t.Fatalf("private markdown note title did not reveal: %#v", notes)
 	}
 }
 

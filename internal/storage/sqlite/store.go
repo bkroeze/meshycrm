@@ -160,12 +160,18 @@ func (s *Store) SaveNote(ctx context.Context, note core.Note) error {
 	if note.CreatedAt.IsZero() {
 		note.CreatedAt = time.Now().UTC()
 	}
+	title := note.Title
 	body := note.Body
 	provenance := note.Provenance
 	if noteHasPrivateContent(note) {
 		if s.protection == nil {
 			return core.ErrProtectionProviderRequired
 		}
+		protectedTitle, err := s.protection.Protect(ctx, note.Title)
+		if err != nil {
+			return err
+		}
+		title = protectedTitle
 		protected, err := s.protection.Protect(ctx, note.Body)
 		if err != nil {
 			return err
@@ -181,7 +187,7 @@ func (s *Store) SaveNote(ctx context.Context, note core.Note) error {
 INSERT INTO notes (id, contact_id, title, body, private, access, source_type, source_path, source_anchor, source_excerpt, imported_at, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET title = excluded.title, body = excluded.body, private = excluded.private, access = excluded.access`,
-			note.ID, note.ContactID, note.Title, body, boolInt(note.Private), note.Access,
+			note.ID, note.ContactID, title, body, boolInt(note.Private), note.Access,
 			provenance.SourceType, provenance.SourcePath, provenance.SourceAnchor, provenance.SourceExcerpt,
 			provenance.ImportedAt.Format(time.RFC3339Nano), note.CreatedAt.Format(time.RFC3339Nano))
 		return err
@@ -207,6 +213,11 @@ func (s *Store) ListNotes(ctx context.Context, contactID core.ID, policy core.Po
 			if s.protection == nil {
 				return nil, core.ErrProtectionProviderRequired
 			}
+			title, err := s.protection.Reveal(ctx, note.Title)
+			if err != nil {
+				return nil, err
+			}
+			note.Title = title
 			body, err := s.protection.Reveal(ctx, note.Body)
 			if err != nil {
 				return nil, err
