@@ -218,7 +218,7 @@ func (s *Store) ListNotes(ctx context.Context, contactID core.ID, policy core.Po
 			}
 			note.Body = body
 		}
-		if isProtectedPlain(note.Provenance.SourceExcerpt) {
+		if noteHasPrivateContent(note) && note.Provenance.SourceExcerpt != "" {
 			if s.protection == nil {
 				return nil, core.ErrProtectionProviderRequired
 			}
@@ -293,7 +293,7 @@ func (s *Store) ListRelationships(ctx context.Context, contactID core.ID, policy
 		r.Provenance.ImportedAt = parseTime(imported)
 		r.CreatedAt = parseTime(created)
 		if policy.Allows(r.Access, false) {
-			if isProtectedPlain(r.Summary) {
+			if r.Access == core.AccessPrivate && r.Summary != "" {
 				if s.protection == nil {
 					return nil, core.ErrProtectionProviderRequired
 				}
@@ -303,7 +303,7 @@ func (s *Store) ListRelationships(ctx context.Context, contactID core.ID, policy
 				}
 				r.Summary = summary
 			}
-			if isProtectedPlain(r.Provenance.SourceExcerpt) {
+			if r.Access == core.AccessPrivate && r.Provenance.SourceExcerpt != "" {
 				if s.protection == nil {
 					return nil, core.ErrProtectionProviderRequired
 				}
@@ -387,7 +387,7 @@ func (s *Store) ListDates(ctx context.Context, filter core.DateFilter) ([]core.I
 		if !filter.Policy.Allows(d.Access, d.PrivateContext) {
 			continue
 		}
-		if isProtectedPlain(d.Provenance.SourceExcerpt) {
+		if (d.PrivateContext || d.Access == core.AccessPrivate) && d.Provenance.SourceExcerpt != "" {
 			if s.protection == nil {
 				return nil, core.ErrProtectionProviderRequired
 			}
@@ -445,6 +445,14 @@ func (s *Store) GetDraft(ctx context.Context, id core.ID) (core.ImportDraft, err
 		if s.protection == nil {
 			return core.ImportDraft{}, core.ErrProtectionProviderRequired
 		}
+		sourcePath, err := revealProtected(ctx, s.protection, draft.SourcePath)
+		if err != nil {
+			return core.ImportDraft{}, err
+		}
+		sourceTitle, err := revealProtected(ctx, s.protection, draft.SourceTitle)
+		if err != nil {
+			return core.ImportDraft{}, err
+		}
 		raw, err := revealProtected(ctx, s.protection, draft.RawMarkdown)
 		if err != nil {
 			return core.ImportDraft{}, err
@@ -453,6 +461,8 @@ func (s *Store) GetDraft(ctx context.Context, id core.ID) (core.ImportDraft, err
 		if err != nil {
 			return core.ImportDraft{}, err
 		}
+		draft.SourcePath = sourcePath
+		draft.SourceTitle = sourceTitle
 		draft.RawMarkdown = raw
 		candidates = revealedCandidates
 	}
@@ -487,6 +497,23 @@ func (s *Store) ListDrafts(ctx context.Context, filter core.DraftFilter) ([]core
 			return nil, err
 		}
 		draft.Private = private == 1
+		if draft.Private {
+			if s.protection != nil {
+				sourcePath, err := revealProtected(ctx, s.protection, draft.SourcePath)
+				if err != nil {
+					return nil, err
+				}
+				sourceTitle, err := revealProtected(ctx, s.protection, draft.SourceTitle)
+				if err != nil {
+					return nil, err
+				}
+				draft.SourcePath = sourcePath
+				draft.SourceTitle = sourceTitle
+			} else {
+				draft.SourcePath = ""
+				draft.SourceTitle = ""
+			}
+		}
 		draft.Candidates = make([]core.DraftCandidate, draft.CandidateCount)
 		draft.CreatedAt = parseTime(created)
 		draft.UpdatedAt = parseTime(updated)
@@ -504,9 +531,19 @@ func saveDraft(ctx context.Context, s *Store, draft core.ImportDraft, update boo
 	}
 	rawMarkdown := draft.RawMarkdown
 	candidatePayload := string(candidates)
+	sourcePath := draft.SourcePath
+	sourceTitle := draft.SourceTitle
 	if draft.Private {
 		if s.protection == nil {
 			return core.ErrProtectionProviderRequired
+		}
+		sourcePath, err = protectPlain(ctx, s.protection, sourcePath)
+		if err != nil {
+			return err
+		}
+		sourceTitle, err = protectPlain(ctx, s.protection, sourceTitle)
+		if err != nil {
+			return err
 		}
 		rawMarkdown, err = protectPlain(ctx, s.protection, rawMarkdown)
 		if err != nil {
@@ -528,7 +565,7 @@ func saveDraft(ctx context.Context, s *Store, draft core.ImportDraft, update boo
 			result, err := conn.ExecContext(ctx, `
 UPDATE drafts SET source_path = ?, source_title = ?, raw_markdown = ?, private = ?, status = ?, candidates_json = ?, candidate_count = ?, updated_at = ?
 WHERE id = ?`,
-				draft.SourcePath, draft.SourceTitle, rawMarkdown, boolInt(draft.Private), draft.Status, candidatePayload, draft.CandidateCount, draft.UpdatedAt.Format(time.RFC3339Nano), draft.ID)
+				sourcePath, sourceTitle, rawMarkdown, boolInt(draft.Private), draft.Status, candidatePayload, draft.CandidateCount, draft.UpdatedAt.Format(time.RFC3339Nano), draft.ID)
 			if err != nil {
 				return err
 			}
@@ -542,7 +579,7 @@ WHERE id = ?`,
 INSERT INTO drafts (id, source_path, source_title, raw_markdown, private, status, candidates_json, candidate_count, created_at, updated_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET source_path = excluded.source_path, source_title = excluded.source_title, raw_markdown = excluded.raw_markdown, private = excluded.private, status = excluded.status, candidates_json = excluded.candidates_json, candidate_count = excluded.candidate_count, updated_at = excluded.updated_at`,
-			draft.ID, draft.SourcePath, draft.SourceTitle, rawMarkdown, boolInt(draft.Private), draft.Status, candidatePayload, draft.CandidateCount, draft.CreatedAt.Format(time.RFC3339Nano), draft.UpdatedAt.Format(time.RFC3339Nano))
+			draft.ID, sourcePath, sourceTitle, rawMarkdown, boolInt(draft.Private), draft.Status, candidatePayload, draft.CandidateCount, draft.CreatedAt.Format(time.RFC3339Nano), draft.UpdatedAt.Format(time.RFC3339Nano))
 		return err
 	})
 }
@@ -634,11 +671,10 @@ func protectPlain(ctx context.Context, provider core.ProtectionProvider, value s
 	return protectedPlainPrefix + protected, nil
 }
 
-func isProtectedPlain(value string) bool {
-	return strings.HasPrefix(value, protectedPlainPrefix) || strings.HasPrefix(value, legacyProtectedPlainPrefix)
-}
-
 func revealProtected(ctx context.Context, provider core.ProtectionProvider, value string) (string, error) {
+	if value == "" {
+		return "", nil
+	}
 	if strings.HasPrefix(value, protectedPlainPrefix) {
 		return provider.Reveal(ctx, strings.TrimPrefix(value, protectedPlainPrefix))
 	}

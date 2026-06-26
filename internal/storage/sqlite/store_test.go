@@ -303,19 +303,26 @@ func TestPrivateDraftIsStoredProtected(t *testing.T) {
 	if err := store.SaveDraft(ctx, draft); err != nil {
 		t.Fatal(err)
 	}
-	var raw, candidates string
-	if err := store.db.QueryRowContext(ctx, `SELECT raw_markdown, candidates_json FROM drafts WHERE id = ?`, draft.ID).Scan(&raw, &candidates); err != nil {
+	var sourcePath, sourceTitle, raw, candidates string
+	if err := store.db.QueryRowContext(ctx, `SELECT source_path, source_title, raw_markdown, candidates_json FROM drafts WHERE id = ?`, draft.ID).Scan(&sourcePath, &sourceTitle, &raw, &candidates); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(raw, "Private note body") || strings.Contains(candidates, "Private note body") {
-		t.Fatalf("private draft content stored in plaintext: raw=%q candidates=%q", raw, candidates)
+	if strings.Contains(sourcePath, "private.md") || strings.Contains(sourceTitle, draft.SourceTitle) || strings.Contains(raw, "Private note body") || strings.Contains(candidates, "Private note body") {
+		t.Fatalf("private draft content stored in plaintext: path=%q title=%q raw=%q candidates=%q", sourcePath, sourceTitle, raw, candidates)
 	}
 	revealed, err := store.GetDraft(ctx, draft.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(revealed.RawMarkdown, "Private note body") {
-		t.Fatalf("private draft did not reveal with provider: %q", revealed.RawMarkdown)
+	if revealed.SourcePath != draft.SourcePath || revealed.SourceTitle != draft.SourceTitle || !strings.Contains(revealed.RawMarkdown, "Private note body") {
+		t.Fatalf("private draft did not reveal with provider: %#v", revealed)
+	}
+	listed, err := store.ListDrafts(ctx, core.DraftFilter{Status: core.DraftPending})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 || listed[0].SourcePath != draft.SourcePath || listed[0].SourceTitle != draft.SourceTitle {
+		t.Fatalf("private draft list did not reveal metadata with provider: %#v", listed)
 	}
 }
 
@@ -351,6 +358,96 @@ func TestPrivateDraftRequiresProviderOnRead(t *testing.T) {
 	defer reopened.Close()
 	if _, err := reopened.GetDraft(ctx, draft.ID); !errors.Is(err, core.ErrProtectionProviderRequired) {
 		t.Fatalf("expected provider error, got %v", err)
+	}
+	listed, err := reopened.ListDrafts(ctx, core.DraftFilter{Status: core.DraftPending})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 1 {
+		t.Fatalf("drafts = %d", len(listed))
+	}
+	if listed[0].SourcePath != "" || listed[0].SourceTitle != "" {
+		t.Fatalf("private draft metadata leaked without provider: %#v", listed[0])
+	}
+}
+
+func TestPublicPrefixShapedTextDoesNotRequireProtectionProvider(t *testing.T) {
+	ctx := context.Background()
+	store, err := Open(ctx, t.TempDir()+"/meshycrm.sqlite", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	contact := core.Contact{ID: "contact_public", Kind: core.ContactPerson, Name: "Prefix Public", Access: core.AccessProfessional, CreatedAt: time.Now()}
+	other := core.Contact{ID: "contact_other", Kind: core.ContactService, Name: "Other", Access: core.AccessProfessional, CreatedAt: time.Now()}
+	if err := store.SaveContact(ctx, contact); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveContact(ctx, other); err != nil {
+		t.Fatal(err)
+	}
+	currentPrefixText := "meshycrm-protected:v1:v1:not really protected"
+	legacyPrefixText := "protected:not really protected"
+	if err := store.SaveNote(ctx, core.Note{
+		ID:        "note_prefix_public",
+		ContactID: contact.ID,
+		Title:     "Public prefix",
+		Body:      "body",
+		Access:    core.AccessProfessional,
+		Provenance: core.Provenance{
+			SourceExcerpt: currentPrefixText,
+		},
+		CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveRelationship(ctx, core.Relationship{
+		ID:            "rel_prefix_public",
+		FromContactID: contact.ID,
+		ToContactID:   other.ID,
+		Kind:          core.RelationshipReference,
+		Summary:       currentPrefixText,
+		Access:        core.AccessProfessional,
+		Provenance:    core.Provenance{SourceExcerpt: legacyPrefixText},
+		CreatedAt:     time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	when, _ := core.ParseDateOnly("2026-07-01")
+	if err := store.SaveDate(ctx, core.ImportantDate{
+		ID:        "date_prefix_public",
+		ContactID: contact.ID,
+		Kind:      core.DateFollowUp,
+		Label:     "Follow-up",
+		Date:      when,
+		Access:    core.AccessProfessional,
+		Provenance: core.Provenance{
+			SourceExcerpt: legacyPrefixText,
+		},
+		CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	notes, err := store.ListNotes(ctx, contact.ID, core.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 1 || notes[0].Provenance.SourceExcerpt != currentPrefixText {
+		t.Fatalf("public prefix-shaped note excerpt was treated as protected: %#v", notes)
+	}
+	relationships, err := store.ListRelationships(ctx, contact.ID, core.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(relationships) != 1 || relationships[0].Summary != currentPrefixText || relationships[0].Provenance.SourceExcerpt != legacyPrefixText {
+		t.Fatalf("public prefix-shaped relationship text was treated as protected: %#v", relationships)
+	}
+	dates, err := store.ListDates(ctx, core.DateFilter{Policy: core.DefaultPolicy()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dates) != 1 || dates[0].Provenance.SourceExcerpt != legacyPrefixText {
+		t.Fatalf("public prefix-shaped date excerpt was treated as protected: %#v", dates)
 	}
 }
 
