@@ -200,6 +200,87 @@ func TestPrivateProvenanceExcerptsAreStoredProtected(t *testing.T) {
 	}
 }
 
+func TestPrivateProvenancePrefixPlaintextCannotForgeProtection(t *testing.T) {
+	ctx := context.Background()
+	provider, err := core.NewPassphraseProtection("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(ctx, t.TempDir()+"/meshycrm.sqlite", provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	contact := core.Contact{ID: "contact_private", Kind: core.ContactPerson, Name: "Private Contact", Access: core.AccessPrivate, CreatedAt: time.Now()}
+	if err := store.SaveContact(ctx, contact); err != nil {
+		t.Fatal(err)
+	}
+	secretExcerpt := "protected:plaintext source excerpt"
+	if err := store.SaveNote(ctx, core.Note{
+		ID:        "note_prefix_excerpt",
+		ContactID: contact.ID,
+		Title:     "Private",
+		Body:      "secret body",
+		Private:   true,
+		Access:    core.AccessPrivate,
+		Provenance: core.Provenance{
+			SourceExcerpt: secretExcerpt,
+		},
+		CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var raw string
+	if err := store.db.QueryRowContext(ctx, `SELECT source_excerpt FROM notes WHERE id = 'note_prefix_excerpt'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw == secretExcerpt || strings.Contains(raw, "plaintext source excerpt") {
+		t.Fatalf("prefix-shaped private excerpt stored without protection: %q", raw)
+	}
+	notes, err := store.ListNotes(ctx, contact.ID, core.PrivatePolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 1 || notes[0].Provenance.SourceExcerpt != secretExcerpt {
+		t.Fatalf("prefix-shaped private excerpt did not reveal: %#v", notes)
+	}
+}
+
+func TestAccessPrivateNoteBodyIsStoredProtectedWithoutPrivateFlag(t *testing.T) {
+	ctx := context.Background()
+	provider, err := core.NewPassphraseProtection("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(ctx, t.TempDir()+"/meshycrm.sqlite", provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	contact := core.Contact{ID: "contact_private", Kind: core.ContactPerson, Name: "Private Contact", Access: core.AccessPrivate, CreatedAt: time.Now()}
+	if err := store.SaveContact(ctx, contact); err != nil {
+		t.Fatal(err)
+	}
+	note := core.Note{ID: "note_access_private", ContactID: contact.ID, Title: "Private", Body: "secret access-private body", Access: core.AccessPrivate, CreatedAt: time.Now()}
+	if err := store.SaveNote(ctx, note); err != nil {
+		t.Fatal(err)
+	}
+	var raw string
+	if err := store.db.QueryRowContext(ctx, `SELECT body FROM notes WHERE id = ?`, note.ID).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw == note.Body || strings.Contains(raw, note.Body) {
+		t.Fatalf("access-private note body stored in plaintext: %q", raw)
+	}
+	notes, err := store.ListNotes(ctx, contact.ID, core.PrivatePolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 1 || notes[0].Body != note.Body {
+		t.Fatalf("access-private note body did not reveal: %#v", notes)
+	}
+}
+
 func TestPrivateDraftIsStoredProtected(t *testing.T) {
 	ctx := context.Background()
 	provider, err := core.NewPassphraseProtection("secret")

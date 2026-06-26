@@ -166,7 +166,7 @@ func (s *Store) SaveNote(ctx context.Context, note core.Note) error {
 		if s.protection == nil {
 			return core.ErrProtectionProviderRequired
 		}
-		if note.Private {
+		if noteHasPrivateContent(note) {
 			protected, err := s.protection.Protect(ctx, note.Body)
 			if err != nil {
 				return err
@@ -208,7 +208,7 @@ func (s *Store) ListNotes(ctx context.Context, contactID core.ID, policy core.Po
 		if !policy.Allows(note.Access, note.Private) {
 			continue
 		}
-		if note.Private {
+		if noteHasPrivateContent(note) {
 			if s.protection == nil {
 				return nil, core.ErrProtectionProviderRequired
 			}
@@ -218,7 +218,7 @@ func (s *Store) ListNotes(ctx context.Context, contactID core.ID, policy core.Po
 			}
 			note.Body = body
 		}
-		if note.Provenance.SourceExcerpt != "" && strings.HasPrefix(note.Provenance.SourceExcerpt, "protected:") {
+		if isProtectedPlain(note.Provenance.SourceExcerpt) {
 			if s.protection == nil {
 				return nil, core.ErrProtectionProviderRequired
 			}
@@ -293,7 +293,7 @@ func (s *Store) ListRelationships(ctx context.Context, contactID core.ID, policy
 		r.Provenance.ImportedAt = parseTime(imported)
 		r.CreatedAt = parseTime(created)
 		if policy.Allows(r.Access, false) {
-			if r.Summary != "" && strings.HasPrefix(r.Summary, "protected:") {
+			if isProtectedPlain(r.Summary) {
 				if s.protection == nil {
 					return nil, core.ErrProtectionProviderRequired
 				}
@@ -303,7 +303,7 @@ func (s *Store) ListRelationships(ctx context.Context, contactID core.ID, policy
 				}
 				r.Summary = summary
 			}
-			if r.Provenance.SourceExcerpt != "" && strings.HasPrefix(r.Provenance.SourceExcerpt, "protected:") {
+			if isProtectedPlain(r.Provenance.SourceExcerpt) {
 				if s.protection == nil {
 					return nil, core.ErrProtectionProviderRequired
 				}
@@ -387,7 +387,7 @@ func (s *Store) ListDates(ctx context.Context, filter core.DateFilter) ([]core.I
 		if !filter.Policy.Allows(d.Access, d.PrivateContext) {
 			continue
 		}
-		if d.Provenance.SourceExcerpt != "" && strings.HasPrefix(d.Provenance.SourceExcerpt, "protected:") {
+		if isProtectedPlain(d.Provenance.SourceExcerpt) {
 			if s.protection == nil {
 				return nil, core.ErrProtectionProviderRequired
 			}
@@ -621,20 +621,29 @@ func noteHasPrivateContent(note core.Note) bool {
 	return note.Private || note.Access == core.AccessPrivate
 }
 
+const (
+	protectedPlainPrefix       = "meshycrm-protected:v1:"
+	legacyProtectedPlainPrefix = "protected:"
+)
+
 func protectPlain(ctx context.Context, provider core.ProtectionProvider, value string) (string, error) {
-	if strings.HasPrefix(value, "protected:") {
-		return value, nil
-	}
 	protected, err := provider.Protect(ctx, value)
 	if err != nil {
 		return "", err
 	}
-	return "protected:" + protected, nil
+	return protectedPlainPrefix + protected, nil
+}
+
+func isProtectedPlain(value string) bool {
+	return strings.HasPrefix(value, protectedPlainPrefix) || strings.HasPrefix(value, legacyProtectedPlainPrefix)
 }
 
 func revealProtected(ctx context.Context, provider core.ProtectionProvider, value string) (string, error) {
-	if !strings.HasPrefix(value, "protected:") {
-		return value, nil
+	if strings.HasPrefix(value, protectedPlainPrefix) {
+		return provider.Reveal(ctx, strings.TrimPrefix(value, protectedPlainPrefix))
 	}
-	return provider.Reveal(ctx, strings.TrimPrefix(value, "protected:"))
+	if strings.HasPrefix(value, legacyProtectedPlainPrefix) {
+		return provider.Reveal(ctx, strings.TrimPrefix(value, legacyProtectedPlainPrefix))
+	}
+	return value, nil
 }
