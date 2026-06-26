@@ -10,6 +10,11 @@
 - if you see an error or missing test during a step, fix it immediately.
 - Prefer markdown for output formatting and docs, use Mermaid for diagrams.
 
+# Project invariants
+
+- Private Markdown and import draft content is sensitive before acceptance. Keep private draft raw Markdown and candidates protected at rest, and never persist private-derived facts as non-private records.
+- Agent-facing CLI suggestions must preserve the active database and scope context so follow-up commands keep operating on the same local source of truth.
+
 # Stack
 
 - Just - use "just" for task execution.
