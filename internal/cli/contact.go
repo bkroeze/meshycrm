@@ -32,7 +32,7 @@ func commandContacts(ctx context.Context, cc commandContext, args []string) int 
 		if err != nil {
 			return writeCommandError(cc, err, "Run `meshycrm contacts list --fields id,name,kind,summary,access`")
 		}
-		results, err := cc.query.SearchContacts(ctx, *queryRaw, cc.config.Policy)
+		results, err := listContacts(ctx, cc, *queryRaw)
 		if err != nil {
 			return writeCommandError(cc, err, "Run `meshycrm contacts list` after resolving the store error")
 		}
@@ -41,8 +41,8 @@ func commandContacts(ctx context.Context, cc commandContext, args []string) int 
 			out.Scalar("contacts", "0 contacts found")
 		} else {
 			rows := make([][]string, 0, len(results))
-			for _, result := range results {
-				rows = append(rows, contactRow(result.Contact, fields))
+			for _, contact := range results {
+				rows = append(rows, contactRow(contact, fields))
 			}
 			out.Table("contacts", fields, rows)
 		}
@@ -100,6 +100,21 @@ func commandContacts(ctx context.Context, cc commandContext, args []string) int 
 	default:
 		return writeUsage(cc, "unknown contacts command "+args[0], "Run `meshycrm contacts --help`")
 	}
+}
+
+func listContacts(ctx context.Context, cc commandContext, term string) ([]core.Contact, error) {
+	if term == "" {
+		return cc.query.ListContacts(ctx, "", cc.config.Policy)
+	}
+	results, err := cc.query.SearchContacts(ctx, term, cc.config.Policy)
+	if err != nil {
+		return nil, err
+	}
+	contacts := make([]core.Contact, 0, len(results))
+	for _, result := range results {
+		contacts = append(contacts, result.Contact)
+	}
+	return contacts, nil
 }
 
 func contactRow(contact core.Contact, fields []string) []string {

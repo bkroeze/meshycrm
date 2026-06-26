@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/bkroeze/meshycrm/internal/core"
+	"github.com/bkroeze/meshycrm/internal/storage/sqlite"
 )
 
 func TestNoArgsHomeViewIsContentFirst(t *testing.T) {
@@ -86,5 +89,48 @@ func TestProtectionPassphraseLoadsFromWorkspaceEnvFile(t *testing.T) {
 	}
 	if !strings.Contains(stdout.String(), "draft:") {
 		t.Fatalf("stdout = %s", stdout.String())
+	}
+}
+
+func TestContactsListWithoutQueryDoesNotLoadProtectedChildren(t *testing.T) {
+	ctx := context.Background()
+	provider, err := core.NewPassphraseProtection("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cwd := t.TempDir()
+	db := filepath.Join(cwd, ".meshycrm", "meshycrm.sqlite")
+	store, err := sqlite.Open(ctx, db, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contact := core.Contact{ID: "contact_private", Kind: core.ContactPerson, Name: "Sensitive Ada", Summary: "Sensitive summary", Access: core.AccessPrivate, CreatedAt: time.Now()}
+	if err := store.SaveContact(ctx, contact); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveNote(ctx, core.Note{ID: "note_private", ContactID: contact.ID, Title: "Private", Body: "secret body", Private: true, Access: core.AccessPrivate, CreatedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout strings.Builder
+	code := ExecuteRuntime(ctx, Runtime{
+		Args:       []string{"--db", db, "--scope", "public,professional,private", "contacts", "list", "--fields", "id,name,summary"},
+		Stdout:     &stdout,
+		Cwd:        cwd,
+		Executable: "/tmp/meshycrm",
+		Env:        func(string) string { return "" },
+	})
+	if code != 0 {
+		t.Fatalf("exit code = %d stdout=%s", code, stdout.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "contact_private") || !strings.Contains(out, "[redacted]") {
+		t.Fatalf("redacted contact not listed:\n%s", out)
+	}
+	if strings.Contains(out, contact.Name) || strings.Contains(out, contact.Summary) || strings.Contains(out, "private content requires a protection provider") {
+		t.Fatalf("private content leaked or provider error returned:\n%s", out)
 	}
 }
