@@ -22,14 +22,18 @@ meshycrm draft accept <id> [--name <edited-name>]
 meshycrm draft reject <id>
 meshycrm contacts list [--query <text>] [--fields id,name,kind,summary,access]
 meshycrm contacts view <id> [--full]
-meshycrm query follow-ups --from YYYY-MM-DD --to YYYY-MM-DD
+meshycrm query follow-ups|upcoming --from YYYY-MM-DD --to YYYY-MM-DD
 meshycrm query search --q <text>
-meshycrm export calendar --from YYYY-MM-DD --to YYYY-MM-DD [--output path.ics]
+meshycrm export calendar|ical --from YYYY-MM-DD --to YYYY-MM-DD [--output path.ics]
 meshycrm tui [--once]
 ```
 
-Private Markdown drafts and private notes require `MESHYCRM_PROTECTION_PASSPHRASE` before import, review, or acceptance. The passphrase can be supplied by the process environment or by `.meshycrm/env` in `KEY=value` form. `MESHYCRM_SCOPE` can set the default scope when `--scope` is omitted. Query and export paths omit private content unless `--scope` includes `private` and the provider can reveal it. Private contact lookup keys are derived from the same protection secret, so private name de-duplication also requires the provider.
+Private Markdown drafts and private notes require `MESHYCRM_PROTECTION_PASSPHRASE` before import, draft viewing, or acceptance. The passphrase can be supplied by the process environment or by `.meshycrm/env` in `KEY=value` form. `MESHYCRM_SCOPE` can set the default scope when `--scope` is omitted. The default scope is `public,professional`; add `private` to include private records. Without a provider, private contact list rows are redacted and private draft list rows keep only non-sensitive counts, while commands that must reveal private protected payloads return a structured provider error. Private contact lookup keys are derived from the same protection secret, so private name de-duplication also requires the provider.
+
+Markdown import recognizes simple frontmatter-like lines and list items: `name:`, `service:`, `private: true|yes|private`, `teammate at:`, `github author:`, `owner:`, and explicit `YYYY-MM-DD` dates. Birthday and anniversary lines recur annually, renewal lines become renewal reminders, and ambiguous date phrases are marked uncertain.
 
 `query follow-ups` returns `id`, `contact_id`, `contact`, `kind`, `date`, and `label` so agents can chain directly into `contacts view <contact_id>`.
 
 `draft accept` returns `uncertain_skipped` when accepted drafts still contain uncertain candidates that were not promoted to canonical records.
+
+`export calendar` writes an iCalendar document to stdout as `calendar.content` and also writes it to `--output` when supplied. Private date provenance is omitted from event descriptions unless the active scope includes `private` and protected payloads can be revealed.

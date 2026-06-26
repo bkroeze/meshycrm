@@ -194,7 +194,7 @@ The tree is the planned starting layout. Implementation may split packages furth
 - **Requirements:** R5, R7, R8, R9
 - **Origin trace:** Supports origin F1 and origin AE1, AE2.
 - **Dependencies:** U2, U3
-- **Files:** `internal/importer/markdown/parser.go`, `internal/importer/markdown/extract.go`, `internal/importer/markdown/draft.go`, `internal/importer/markdown/parser_test.go`, `internal/importer/markdown/extract_test.go`, `internal/importer/markdown/testdata/*.md`, `testdata/markdown/*.md`
+- **Files:** `internal/importer/markdown/parser.go`, `internal/importer/markdown/extract.go`, `internal/importer/markdown/draft.go`, `internal/importer/markdown/extract_test.go`, `testdata/markdown/*.md`
 - **Approach:** Parse Markdown with a standards-compliant parser and extract conservative candidates for names, service headings, dates, and relationship phrases. Save extraction results as drafts that require explicit review before canonical mutation.
 - **Execution note:** Build extractor tests from realistic Markdown fixtures before connecting the importer to CLI commands.
 - **Patterns to follow:** Use `goldmark` for Markdown parsing and keep heuristic extraction isolated so future external classifiers can plug in.
@@ -213,7 +213,7 @@ The tree is the planned starting layout. Implementation may split packages furth
 - **Requirements:** R10, R11, R12, R16
 - **Origin trace:** Supports origin F2, F4 and origin AE3, AE5.
 - **Dependencies:** U2, U3, U4
-- **Files:** `internal/query/query.go`, `internal/query/filter.go`, `internal/query/search.go`, `internal/query/query_test.go`, `internal/query/filter_test.go`, `internal/app/query_service.go`, `internal/app/query_service_test.go`
+- **Files:** `internal/query/query.go`, `internal/query/search.go`, `internal/query/query_test.go`, `internal/app/services.go`, `internal/app/services_test.go`
 - **Approach:** Build query services over repositories rather than directly over CLI flags. Apply access scopes inside the query layer so CLI, TUI, projection, and future mesh adapters share the same filtering behavior.
 - **Execution note:** Include permission-denial and redaction tests before adding CLI command wiring.
 - **Patterns to follow:** Keep query result DTOs separate from persistence structs and CLI TOON formatting.
@@ -252,7 +252,7 @@ The tree is the planned starting layout. Implementation may split packages furth
 - **Requirements:** R3, R7, R8, R9, R12
 - **Origin trace:** Supports origin F1 and human-side review for origin AE1, AE2.
 - **Dependencies:** U4, U5, U6
-- **Files:** `internal/tui/model.go`, `internal/tui/update.go`, `internal/tui/view.go`, `internal/tui/review.go`, `internal/tui/model_test.go`, `internal/tui/update_test.go`, `cmd/meshycrm/main.go`, `docs/cli.md`
+- **Files:** `internal/tui/model.go`, `internal/tui/update.go`, `internal/tui/view.go`, `internal/tui/review.go`, `internal/tui/model_test.go`, `internal/cli/tui.go`, `cmd/meshycrm/main.go`, `docs/cli.md`
 - **Approach:** Implement `meshycrm tui` using Charm's Bubble Tea model/update/view shape. The TUI calls application services and stores no independent canonical data.
 - **Execution note:** Test TUI state transitions through model/update tests, then cover launch wiring through CLI e2e tests.
 - **Patterns to follow:** Follow Bubble Tea's stateful model, update, and view pattern, and keep stdout structured for non-TUI commands.
@@ -271,7 +271,7 @@ The tree is the planned starting layout. Implementation may split packages furth
 - **Requirements:** R13, R14, R16
 - **Origin trace:** Supports origin F3 and origin AE4.
 - **Dependencies:** U3, U5, U6
-- **Files:** `internal/projection/ical/exporter.go`, `internal/projection/ical/mapper.go`, `internal/projection/ical/exporter_test.go`, `internal/cli/export.go`, `tests/e2e/calendar_export_test.go`, `docs/cli.md`
+- **Files:** `internal/projection/ical/exporter.go`, `internal/projection/ical/mapper.go`, `internal/projection/ical/exporter_test.go`, `internal/cli/export.go`, `tests/e2e/cli_test.go`, `docs/cli.md`
 - **Approach:** Map permitted MeshyCRM dates and reminders to an iCalendar-style export with stable identifiers derived from local records. Keep direct Google Calendar writes out of the first adapter and document the adapter seam.
 - **Execution note:** Use e2e tests that import fixtures, accept dates, and export calendar data from the CLI.
 - **Patterns to follow:** Follow RFC 5545 concepts for calendar objects, events, unique identifiers, timestamps, and descriptions.
@@ -340,7 +340,7 @@ The tree is the planned starting layout. Implementation may split packages furth
 ## Risks & Dependencies
 
 - **Markdown ambiguity:** Existing notes may not follow predictable formats. Mitigation: extraction produces reviewable drafts and fixture-backed tests rather than canonical mutations.
-- **Data protection:** The exact at-rest provider and key-management UX require focused implementation-time selection. Mitigation: private payloads must pass through a protection provider, and private-note acceptance fails safely when none is configured.
+- **Data protection:** The first provider uses `MESHYCRM_PROTECTION_PASSPHRASE` for protected private payloads and private lookup keys. Mitigation: private payload writes fail safely when no provider is configured, and list views redact private values when they can avoid revealing protected content.
 - **AXI output drift:** Agents depend on structured stdout and exit codes. Mitigation: CLI e2e tests treat TOON output, errors, empty states, and idempotent no-ops as contracts.
 - **TUI/CLI divergence:** Human review and agent workflows can drift if they own separate behavior. Mitigation: both surfaces call the same application services.
 - **Calendar semantics:** Recurring dates, all-day events, and stable identifiers can create projection bugs. Mitigation: projection tests use RFC-shaped fixtures and verify stable local identifiers.
@@ -348,14 +348,13 @@ The tree is the planned starting layout. Implementation may split packages furth
 
 ---
 
-## Open Questions
+## Implementation-Time Decisions
 
-### Deferred to Implementation
-
-- What Go module path should be used before the repository has a public import path?
-- Which SQLite driver and at-rest encryption provider best fit the target install environment before accepting private notes outside test fixtures?
-- Which Markdown extraction heuristics are sufficient for the user's existing notes before an external classifier hook is worth adding?
-- Which calendar fields should be included in the first projection descriptions without leaking private note text?
+- The Go module path is `github.com/bkroeze/meshycrm`.
+- SQLite uses the pure-Go `modernc.org/sqlite` driver behind the repository interface.
+- The first protection provider is passphrase-based and configured with `MESHYCRM_PROTECTION_PASSPHRASE`, with optional `.meshycrm/env` loading for local runs.
+- Markdown extraction starts with conservative line hints (`name:`, `service:`, `private:`, `teammate at:`, `github author:`, `owner:`) and explicit `YYYY-MM-DD` dates; ambiguous dates remain uncertain draft candidates.
+- Calendar projection emits stable iCalendar events with UID, DTSTAMP, all-day DTSTART, SUMMARY, and DESCRIPTION. Private provenance is omitted from descriptions unless private scope and a protection provider allow reveal.
 
 ---
 
