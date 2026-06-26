@@ -355,6 +355,104 @@ func TestPrivateAcceptedMarkdownNoteTitleIsStoredProtected(t *testing.T) {
 	}
 }
 
+func TestPrivateContactFieldsAreStoredProtectedAndRedactedWithoutProvider(t *testing.T) {
+	ctx := context.Background()
+	provider, err := core.NewPassphraseProtection("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := t.TempDir() + "/meshycrm.sqlite"
+	store, err := Open(ctx, path, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contact := core.Contact{ID: "contact_private_fields", Kind: core.ContactPerson, Name: "Sensitive Name", Summary: "Sensitive summary", Access: core.AccessPrivate, CreatedAt: time.Now()}
+	if err := store.SaveContact(ctx, contact); err != nil {
+		t.Fatal(err)
+	}
+	var rawName, rawSummary string
+	if err := store.db.QueryRowContext(ctx, `SELECT name, summary FROM contacts WHERE id = ?`, contact.ID).Scan(&rawName, &rawSummary); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rawName, contact.Name) || strings.Contains(rawSummary, contact.Summary) {
+		t.Fatalf("private contact fields stored in plaintext: name=%q summary=%q", rawName, rawSummary)
+	}
+	revealed, err := store.ListContacts(ctx, core.ContactFilter{Policy: core.PrivatePolicy()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(revealed) != 1 || revealed[0].Name != contact.Name || revealed[0].Summary != contact.Summary {
+		t.Fatalf("private contact fields did not reveal: %#v", revealed)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := Open(ctx, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	redacted, err := reopened.ListContacts(ctx, core.ContactFilter{Policy: core.PrivatePolicy()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(redacted) != 1 || redacted[0].Name == contact.Name || redacted[0].Summary == contact.Summary || redacted[0].Name == "" || redacted[0].Summary == "" {
+		t.Fatalf("private contact fields were not redacted without provider: %#v", redacted)
+	}
+	defaultContacts, err := reopened.ListContacts(ctx, core.ContactFilter{Policy: core.DefaultPolicy()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defaultContacts) != 0 {
+		t.Fatalf("private contact leaked into default policy: %#v", defaultContacts)
+	}
+}
+
+func TestRelationshipsWithDeniedEndpointsAreFiltered(t *testing.T) {
+	ctx := context.Background()
+	provider, err := core.NewPassphraseProtection("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(ctx, t.TempDir()+"/meshycrm.sqlite", provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	publicContact := core.Contact{ID: "contact_public_endpoint", Kind: core.ContactPerson, Name: "Public Contact", Access: core.AccessProfessional, CreatedAt: time.Now()}
+	privateContact := core.Contact{ID: "contact_private_endpoint", Kind: core.ContactPerson, Name: "Private Contact", Access: core.AccessPrivate, CreatedAt: time.Now()}
+	if err := store.SaveContact(ctx, publicContact); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveContact(ctx, privateContact); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveRelationship(ctx, core.Relationship{
+		ID:            "rel_private_endpoint",
+		FromContactID: publicContact.ID,
+		ToContactID:   privateContact.ID,
+		Kind:          core.RelationshipReference,
+		Access:        core.AccessProfessional,
+		CreatedAt:     time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defaultRelationships, err := store.ListRelationships(ctx, publicContact.ID, core.DefaultPolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(defaultRelationships) != 0 {
+		t.Fatalf("relationship with private endpoint leaked into default policy: %#v", defaultRelationships)
+	}
+	privateRelationships, err := store.ListRelationships(ctx, publicContact.ID, core.PrivatePolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(privateRelationships) != 1 {
+		t.Fatalf("private policy relationships = %#v", privateRelationships)
+	}
+}
+
 func TestPrivateProvenancePrefixPlaintextCannotForgeProtection(t *testing.T) {
 	ctx := context.Background()
 	provider, err := core.NewPassphraseProtection("secret")

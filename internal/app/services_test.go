@@ -184,7 +184,11 @@ func TestRepeatedImportAcceptanceUpsertsCanonicalFacts(t *testing.T) {
 
 func TestAcceptDraftKeepsSameNameContactsSeparateByAccessScope(t *testing.T) {
 	ctx := context.Background()
-	store, err := sqlite.Open(ctx, t.TempDir()+"/meshycrm.sqlite", nil)
+	provider, err := core.NewPassphraseProtection("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := sqlite.Open(ctx, t.TempDir()+"/meshycrm.sqlite", provider)
 	if err != nil {
 		t.Fatal(err)
 	}

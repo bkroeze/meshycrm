@@ -2,7 +2,9 @@ package sqlite
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -79,12 +81,30 @@ func (s *Store) SaveContact(ctx context.Context, contact core.Contact) error {
 	if err := contact.Validate(); err != nil {
 		return err
 	}
+	nameKey := contactNameKey(contact.Name)
+	name := contact.Name
+	summary := contact.Summary
+	if contactHasPrivateContent(contact) {
+		if s.protection == nil {
+			return core.ErrProtectionProviderRequired
+		}
+		protectedName, err := protectPlain(ctx, s.protection, contact.Name)
+		if err != nil {
+			return err
+		}
+		name = protectedName
+		protectedSummary, err := protectPlain(ctx, s.protection, contact.Summary)
+		if err != nil {
+			return err
+		}
+		summary = protectedSummary
+	}
 	return s.withConn(func(conn execQuerier) error {
 		_, err := conn.ExecContext(ctx, `
-INSERT INTO contacts (id, kind, name, summary, access, created_at)
-VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name, summary = excluded.summary, access = excluded.access`,
-			contact.ID, contact.Kind, contact.Name, contact.Summary, contact.Access, contact.CreatedAt.Format(time.RFC3339Nano))
+INSERT INTO contacts (id, kind, name, name_key, summary, access, created_at)
+VALUES (?, ?, ?, ?, ?, ?, ?)
+ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name, name_key = excluded.name_key, summary = excluded.summary, access = excluded.access`,
+			contact.ID, contact.Kind, name, nameKey, summary, contact.Access, contact.CreatedAt.Format(time.RFC3339Nano))
 		return err
 	})
 }
@@ -96,7 +116,7 @@ func (s *Store) FindContactByName(ctx context.Context, name string, access core.
 	}
 	var c core.Contact
 	var created string
-	err := s.queryRow(ctx, `SELECT id, kind, name, summary, access, created_at FROM contacts WHERE lower(name) = lower(?) AND access = ?`, name, access).
+	err := s.queryRow(ctx, `SELECT id, kind, name, summary, access, created_at FROM contacts WHERE (name_key = ? OR lower(name) = lower(?)) AND access = ?`, contactNameKey(name), name, access).
 		Scan(&c.ID, &c.Kind, &c.Name, &c.Summary, &c.Access, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return core.Contact{}, core.ErrNotFound
@@ -105,7 +125,7 @@ func (s *Store) FindContactByName(ctx context.Context, name string, access core.
 		return core.Contact{}, err
 	}
 	c.CreatedAt = parseTime(created)
-	return c, nil
+	return s.revealContact(ctx, c)
 }
 
 func (s *Store) GetContact(ctx context.Context, id core.ID) (core.Contact, error) {
@@ -120,7 +140,7 @@ func (s *Store) GetContact(ctx context.Context, id core.ID) (core.Contact, error
 		return core.Contact{}, err
 	}
 	c.CreatedAt = parseTime(created)
-	return c, nil
+	return s.redactOrRevealContact(ctx, c)
 }
 
 func (s *Store) ListContacts(ctx context.Context, filter core.ContactFilter) ([]core.Contact, error) {
@@ -141,6 +161,10 @@ func (s *Store) ListContacts(ctx context.Context, filter core.ContactFilter) ([]
 		c.CreatedAt = parseTime(created)
 		if !filter.Policy.Allows(c.Access, false) {
 			continue
+		}
+		c, err = s.redactOrRevealContact(ctx, c)
+		if err != nil {
+			return nil, err
 		}
 		if needle != "" && !strings.Contains(strings.ToLower(c.Name+" "+c.Summary+" "+string(c.Kind)), needle) {
 			continue
@@ -276,7 +300,12 @@ ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, summary = excluded.summary, 
 }
 
 func (s *Store) ListRelationships(ctx context.Context, contactID core.ID, policy core.Policy) ([]core.Relationship, error) {
-	rows, err := s.query(ctx, `SELECT id, from_contact_id, to_contact_id, kind, summary, access, source_type, source_path, source_anchor, source_excerpt, imported_at, created_at FROM relationships WHERE from_contact_id = ? OR to_contact_id = ? ORDER BY created_at`, contactID, contactID)
+	rows, err := s.query(ctx, `SELECT relationships.id, relationships.from_contact_id, relationships.to_contact_id, relationships.kind, relationships.summary, relationships.access, relationships.source_type, relationships.source_path, relationships.source_anchor, relationships.source_excerpt, relationships.imported_at, relationships.created_at, from_contact.access, to_contact.access
+FROM relationships
+JOIN contacts AS from_contact ON from_contact.id = relationships.from_contact_id
+JOIN contacts AS to_contact ON to_contact.id = relationships.to_contact_id
+WHERE relationships.from_contact_id = ? OR relationships.to_contact_id = ?
+ORDER BY relationships.created_at`, contactID, contactID)
 	if err != nil {
 		return nil, err
 	}
@@ -285,13 +314,17 @@ func (s *Store) ListRelationships(ctx context.Context, contactID core.ID, policy
 	for rows.Next() {
 		var r core.Relationship
 		var imported, created string
+		var fromAccess, toAccess core.AccessScope
 		if err := rows.Scan(&r.ID, &r.FromContactID, &r.ToContactID, &r.Kind, &r.Summary, &r.Access,
-			&r.Provenance.SourceType, &r.Provenance.SourcePath, &r.Provenance.SourceAnchor, &r.Provenance.SourceExcerpt, &imported, &created); err != nil {
+			&r.Provenance.SourceType, &r.Provenance.SourcePath, &r.Provenance.SourceAnchor, &r.Provenance.SourceExcerpt, &imported, &created, &fromAccess, &toAccess); err != nil {
 			return nil, err
 		}
 		r.Provenance.ImportedAt = parseTime(imported)
 		r.CreatedAt = parseTime(created)
 		if policy.Allows(r.Access, false) {
+			if !policy.Allows(fromAccess, false) || !policy.Allows(toAccess, false) {
+				continue
+			}
 			if r.Access == core.AccessPrivate && r.Summary != "" {
 				if s.protection == nil {
 					return nil, core.ErrProtectionProviderRequired
@@ -674,8 +707,52 @@ func dateHasPrivateContent(date core.ImportantDate) bool {
 	return date.PrivateContext || date.Access == core.AccessPrivate
 }
 
+func contactHasPrivateContent(contact core.Contact) bool {
+	return contact.Access == core.AccessPrivate
+}
+
 func provenanceHasContent(provenance core.Provenance) bool {
 	return provenance.SourcePath != "" || provenance.SourceAnchor != "" || provenance.SourceExcerpt != ""
+}
+
+const redactedContactField = "[redacted]"
+
+func (s *Store) redactOrRevealContact(ctx context.Context, contact core.Contact) (core.Contact, error) {
+	if !contactHasPrivateContent(contact) {
+		return contact, nil
+	}
+	if s.protection == nil {
+		contact.Name = redactedContactField
+		contact.Summary = redactedContactField
+		return contact, nil
+	}
+	return s.revealContact(ctx, contact)
+}
+
+func (s *Store) revealContact(ctx context.Context, contact core.Contact) (core.Contact, error) {
+	if !contactHasPrivateContent(contact) {
+		return contact, nil
+	}
+	if s.protection == nil {
+		return core.Contact{}, core.ErrProtectionProviderRequired
+	}
+	name, err := revealProtected(ctx, s.protection, contact.Name)
+	if err != nil {
+		return core.Contact{}, err
+	}
+	summary, err := revealProtected(ctx, s.protection, contact.Summary)
+	if err != nil {
+		return core.Contact{}, err
+	}
+	contact.Name = name
+	contact.Summary = summary
+	return contact, nil
+}
+
+func contactNameKey(name string) string {
+	normalized := strings.ToLower(core.NormalizeName(name))
+	sum := sha256.Sum256([]byte(normalized))
+	return hex.EncodeToString(sum[:])
 }
 
 func protectProvenance(ctx context.Context, provider core.ProtectionProvider, provenance core.Provenance) (core.Provenance, error) {
