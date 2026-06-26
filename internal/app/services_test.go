@@ -2,8 +2,12 @@ package app
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base32"
 	"errors"
+	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -182,6 +186,68 @@ func TestRepeatedImportAcceptanceUpsertsCanonicalFacts(t *testing.T) {
 	}
 }
 
+func TestPrivateAcceptedRecordIDUsesKeyedMaterial(t *testing.T) {
+	ctx := context.Background()
+	provider, err := core.NewPassphraseProtection("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := sqlite.Open(ctx, t.TempDir()+"/meshycrm.sqlite", provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	application := New(store)
+
+	draft := core.ImportDraft{
+		SourcePath:  "private-sensitive-path.md",
+		SourceTitle: "Private Sensitive H1",
+		RawMarkdown: "# Private Sensitive H1\n\nSensitive note body",
+		Private:     true,
+		Status:      core.DraftPending,
+		Candidates: []core.DraftCandidate{{
+			Kind:          core.CandidateNote,
+			ContactKind:   core.ContactPerson,
+			ContactName:   "Private Ada",
+			Title:         "Private Sensitive H1",
+			Body:          "Sensitive note body",
+			Private:       true,
+			Access:        core.AccessPrivate,
+			SourceExcerpt: "Sensitive note body",
+		}},
+	}
+	firstDraft, err := application.SaveDraft(ctx, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstAccepted, err := application.AcceptDraft(ctx, firstDraft.ID, DraftEdits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(firstAccepted.Notes) != 1 {
+		t.Fatalf("accepted notes = %#v", firstAccepted.Notes)
+	}
+	plainID := legacyAcceptedRecordID("note", firstDraft, firstDraft.Candidates[0], firstAccepted.Notes[0].ContactID)
+	if firstAccepted.Notes[0].ID == plainID {
+		t.Fatalf("private accepted ID used unsalted digest: %s", firstAccepted.Notes[0].ID)
+	}
+
+	secondDraft, err := application.SaveDraft(ctx, draft)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondAccepted, err := application.AcceptDraft(ctx, secondDraft.ID, DraftEdits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(secondAccepted.Notes) != 1 {
+		t.Fatalf("second accepted notes = %#v", secondAccepted.Notes)
+	}
+	if secondAccepted.Notes[0].ID != firstAccepted.Notes[0].ID {
+		t.Fatalf("private accepted ID was not deterministic: %s != %s", secondAccepted.Notes[0].ID, firstAccepted.Notes[0].ID)
+	}
+}
+
 func TestAcceptDraftKeepsSameNameContactsSeparateByAccessScope(t *testing.T) {
 	ctx := context.Background()
 	provider, err := core.NewPassphraseProtection("secret")
@@ -240,6 +306,33 @@ func TestAcceptDraftKeepsSameNameContactsSeparateByAccessScope(t *testing.T) {
 	if got, err := store.FindContactByName(ctx, "Ada", core.AccessProfessional); err != nil || got.ID == privateContact.ID {
 		t.Fatalf("professional contact lookup = %#v, %v", got, err)
 	}
+}
+
+func legacyAcceptedRecordID(prefix string, draft core.ImportDraft, candidate core.DraftCandidate, stableParts ...core.ID) core.ID {
+	parts := []string{
+		prefix,
+		draft.SourcePath,
+		draft.SourceTitle,
+		string(candidate.Kind),
+		string(candidate.ContactKind),
+		core.NormalizeName(candidate.ContactName),
+		string(candidate.RelatedKind),
+		core.NormalizeName(candidate.RelatedName),
+		string(candidate.RelationshipKind),
+		string(candidate.DateKind),
+		candidate.DateValue,
+		candidate.DateLabel,
+		candidate.Title,
+		candidate.Body,
+		fmt.Sprint(candidate.RecursAnnually),
+		string(candidate.Access),
+	}
+	for _, part := range stableParts {
+		parts = append(parts, string(part))
+	}
+	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	encoded := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:10])
+	return core.ID(prefix + "_" + strings.ToLower(encoded))
 }
 
 func TestPrivateDraftCandidatesInheritPrivateAccess(t *testing.T) {

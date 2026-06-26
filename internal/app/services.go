@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/base32"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strings"
@@ -113,8 +114,12 @@ func (a *App) AcceptDraft(ctx context.Context, id core.ID, edits DraftEdits) (Ac
 				if err != nil {
 					return err
 				}
+				recordID, err := acceptedRecordID(repo, "note", draft, candidate, contact.ID)
+				if err != nil {
+					return err
+				}
 				note := core.Note{
-					ID:        acceptedRecordID("note", draft, candidate, contact.ID),
+					ID:        recordID,
 					ContactID: contact.ID,
 					Title:     candidate.Title,
 					Body:      candidate.Body,
@@ -142,8 +147,12 @@ func (a *App) AcceptDraft(ctx context.Context, id core.ID, edits DraftEdits) (Ac
 				if err != nil {
 					return err
 				}
+				recordID, err := acceptedRecordID(repo, "rel", draft, candidate, from.ID, to.ID)
+				if err != nil {
+					return err
+				}
 				relationship := core.Relationship{
-					ID:            acceptedRecordID("rel", draft, candidate, from.ID, to.ID),
+					ID:            recordID,
 					FromContactID: from.ID,
 					ToContactID:   to.ID,
 					Kind:          candidate.RelationshipKind,
@@ -173,8 +182,12 @@ func (a *App) AcceptDraft(ctx context.Context, id core.ID, edits DraftEdits) (Ac
 				if err != nil {
 					return err
 				}
+				recordID, err := acceptedRecordID(repo, "date", draft, candidate, contact.ID)
+				if err != nil {
+					return err
+				}
 				date := core.ImportantDate{
-					ID:               acceptedRecordID("date", draft, candidate, contact.ID),
+					ID:               recordID,
 					ContactID:        contact.ID,
 					Kind:             candidate.DateKind,
 					Label:            candidate.DateLabel,
@@ -311,7 +324,9 @@ func appendUniqueContact(contacts []core.Contact, contact core.Contact) []core.C
 	return append(contacts, contact)
 }
 
-func acceptedRecordID(prefix string, draft core.ImportDraft, candidate core.DraftCandidate, stableParts ...core.ID) core.ID {
+const privateAcceptedRecordIDPurpose = "meshycrm:accepted-record-id:v1"
+
+func acceptedRecordID(repo core.Repository, prefix string, draft core.ImportDraft, candidate core.DraftCandidate, stableParts ...core.ID) (core.ID, error) {
 	parts := []string{
 		prefix,
 		draft.SourcePath,
@@ -333,7 +348,24 @@ func acceptedRecordID(prefix string, draft core.ImportDraft, candidate core.Draf
 	for _, part := range stableParts {
 		parts = append(parts, string(part))
 	}
-	sum := sha256.Sum256([]byte(strings.Join(parts, "\x00")))
+	material := strings.Join(parts, "\x00")
+	if draft.Private || candidate.Private || candidate.Access == core.AccessPrivate {
+		lookup, ok := repo.(core.LookupKeyProvider)
+		if !ok {
+			return "", core.ErrProtectionProviderRequired
+		}
+		key, err := lookup.LookupKey(privateAcceptedRecordIDPurpose+":"+prefix, material)
+		if err != nil {
+			return "", err
+		}
+		encodedKey := strings.TrimPrefix(key, "v1:")
+		if decoded, err := hex.DecodeString(encodedKey); err == nil {
+			material = string(decoded)
+		} else {
+			material = key
+		}
+	}
+	sum := sha256.Sum256([]byte(material))
 	encoded := base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:10])
-	return core.ID(prefix + "_" + strings.ToLower(encoded))
+	return core.ID(prefix + "_" + strings.ToLower(encoded)), nil
 }

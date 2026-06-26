@@ -46,13 +46,16 @@ func (m *Model) reload() {
 		m.err = err
 		return
 	}
-	contacts, err := m.query.SearchContacts(m.ctx, "", m.policy)
+	contacts, err := m.query.ListContacts(m.ctx, "", m.policy)
 	if err != nil {
 		m.err = err
 		return
 	}
 	m.drafts = drafts
-	m.contacts = contacts
+	m.contacts = make([]query.ContactResult, 0, len(contacts))
+	for _, contact := range contacts {
+		m.contacts = append(m.contacts, query.ContactResult{Contact: contact})
+	}
 	if m.screen == ScreenDrafts && m.selected >= len(m.drafts) {
 		m.selected = max(0, len(m.drafts)-1)
 	}

@@ -27,6 +27,59 @@ func TestInitialViewShowsEmptyDraftsState(t *testing.T) {
 	}
 }
 
+func TestPrivateContactListDoesNotLoadProtectedChildren(t *testing.T) {
+	ctx := context.Background()
+	path := t.TempDir() + "/meshycrm.sqlite"
+	provider, err := core.NewPassphraseProtection("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := sqlite.Open(ctx, path, provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	contact := core.Contact{
+		ID:        "contact_private",
+		Kind:      core.ContactPerson,
+		Name:      "Private Ada",
+		Access:    core.AccessPrivate,
+		CreatedAt: time.Now(),
+	}
+	if err := store.SaveContact(ctx, contact); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveNote(ctx, core.Note{
+		ID:        "note_private",
+		ContactID: contact.ID,
+		Title:     "Private note",
+		Body:      "Protected body",
+		Private:   true,
+		Access:    core.AccessPrivate,
+		CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened, err := sqlite.Open(ctx, path, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	model := NewModel(ctx, app.New(reopened), query.New(reopened), core.PrivatePolicy())
+	if model.err != nil {
+		t.Fatal(model.err)
+	}
+	if len(model.contacts) != 1 {
+		t.Fatalf("contacts = %#v", model.contacts)
+	}
+	if model.contacts[0].Contact.Name != "[redacted]" {
+		t.Fatalf("private contact name = %q", model.contacts[0].Contact.Name)
+	}
+}
+
 func TestDraftAcceptKeyUsesApplicationService(t *testing.T) {
 	ctx := context.Background()
 	store, err := sqlite.Open(ctx, t.TempDir()+"/meshycrm.sqlite", nil)

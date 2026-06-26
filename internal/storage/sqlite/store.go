@@ -777,6 +777,17 @@ func (s *Store) contactNameKey(name string, access core.AccessScope) (string, er
 	return publicContactNameKey(normalized), nil
 }
 
+func (s *Store) LookupKey(purpose string, plaintext string) (string, error) {
+	if s.protection == nil {
+		return "", core.ErrProtectionProviderRequired
+	}
+	lookup, ok := s.protection.(core.LookupKeyProvider)
+	if !ok {
+		return "", core.ErrProtectionProviderRequired
+	}
+	return lookup.LookupKey(purpose, plaintext)
+}
+
 func publicContactNameKey(name string) string {
 	normalized := strings.ToLower(core.NormalizeName(name))
 	sum := sha256.Sum256([]byte(normalized))
