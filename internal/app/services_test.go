@@ -238,6 +238,50 @@ func TestAcceptDraftKeepsSameNameContactsSeparateByAccessScope(t *testing.T) {
 	}
 }
 
+func TestPrivateDraftCandidatesInheritPrivateAccess(t *testing.T) {
+	ctx := context.Background()
+	provider, err := core.NewPassphraseProtection("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := sqlite.Open(ctx, t.TempDir()+"/meshycrm.sqlite", provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	application := New(store)
+	draft, err := application.SaveDraft(ctx, core.ImportDraft{
+		ID:          "draft_private_empty_access",
+		SourcePath:  "private.md",
+		SourceTitle: "Private Source",
+		RawMarkdown: "# Private Source",
+		Private:     true,
+		Status:      core.DraftPending,
+		Candidates: []core.DraftCandidate{{
+			ID:          "cand_private_empty_access",
+			Kind:        core.CandidateContact,
+			ContactKind: core.ContactPerson,
+			ContactName: "Ada",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draft.Candidates[0].Access != core.AccessPrivate || !draft.Candidates[0].Private {
+		t.Fatalf("candidate did not inherit private access: %#v", draft.Candidates[0])
+	}
+	accepted, err := application.AcceptDraft(ctx, draft.ID, DraftEdits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(accepted.Contacts) != 1 || accepted.Contacts[0].Access != core.AccessPrivate {
+		t.Fatalf("accepted contact did not stay private: %#v", accepted.Contacts)
+	}
+	if _, err := store.FindContactByName(ctx, "Ada", core.AccessProfessional); !errors.Is(err, core.ErrNotFound) {
+		t.Fatalf("private draft produced professional contact: %v", err)
+	}
+}
+
 func TestUncertainCandidateDoesNotCreateDateOnAccept(t *testing.T) {
 	ctx := context.Background()
 	store, err := sqlite.Open(ctx, t.TempDir()+"/meshycrm.sqlite", nil)

@@ -50,12 +50,10 @@ func (a *App) SaveDraft(ctx context.Context, draft core.ImportDraft) (core.Impor
 	if draft.Status == "" {
 		draft.Status = core.DraftPending
 	}
+	normalizeDraftCandidatePrivacy(&draft)
 	for i := range draft.Candidates {
 		if draft.Candidates[i].ID == "" {
 			draft.Candidates[i].ID = core.NewID("cand")
-		}
-		if draft.Candidates[i].Access == "" {
-			draft.Candidates[i].Access = core.AccessProfessional
 		}
 	}
 	return draft, a.Repo.SaveDraft(ctx, draft)
@@ -75,6 +73,7 @@ func (a *App) AcceptDraft(ctx context.Context, id core.ID, edits DraftEdits) (Ac
 		if draft.Status == core.DraftRejected {
 			return fmt.Errorf("%w: rejected draft cannot be accepted", core.ErrInvalid)
 		}
+		normalizeDraftCandidatePrivacy(&draft)
 		if edits.FirstContactName != "" {
 			replaceFirstContactName(&draft, edits.FirstContactName)
 		}
@@ -269,6 +268,19 @@ func ensureContact(ctx context.Context, repo core.Repository, name string, kind 
 		return core.Contact{}, err
 	}
 	return contact, nil
+}
+
+func normalizeDraftCandidatePrivacy(draft *core.ImportDraft) {
+	for i := range draft.Candidates {
+		if draft.Private || draft.Candidates[i].Private || draft.Candidates[i].Access == core.AccessPrivate {
+			draft.Candidates[i].Private = true
+			draft.Candidates[i].Access = core.AccessPrivate
+			continue
+		}
+		if draft.Candidates[i].Access == "" {
+			draft.Candidates[i].Access = core.AccessProfessional
+		}
+	}
 }
 
 func replaceFirstContactName(draft *core.ImportDraft, name string) {
