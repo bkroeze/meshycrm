@@ -24,7 +24,7 @@ type Repository interface {
 	WithTx(ctx context.Context, fn func(Repository) error) error
 
 	SaveContact(ctx context.Context, contact Contact) error
-	FindContactByName(ctx context.Context, name string) (Contact, error)
+	FindContactByName(ctx context.Context, name string, access AccessScope) (Contact, error)
 	GetContact(ctx context.Context, id ID) (Contact, error)
 	ListContacts(ctx context.Context, filter ContactFilter) ([]Contact, error)
 

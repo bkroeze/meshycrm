@@ -7,7 +7,7 @@ CREATE TABLE IF NOT EXISTS contacts (
   created_at TEXT NOT NULL
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS idx_contacts_name ON contacts(lower(name));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_contacts_name_access ON contacts(lower(name), access);
 
 CREATE TABLE IF NOT EXISTS notes (
   id TEXT PRIMARY KEY,

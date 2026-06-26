@@ -57,6 +57,25 @@ func TestAmbiguousDateStaysUncertain(t *testing.T) {
 	t.Fatal("expected uncertain date candidate")
 }
 
+func TestInvalidISODateCandidateStaysUncertain(t *testing.T) {
+	draft, err := DraftFromMarkdown("invalid.md", []byte("# Ada\nFollow-up: 2026-99-99\n"), time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, candidate := range draft.Candidates {
+		if candidate.Kind == core.CandidateDate && candidate.DateValue == "2026-99-99" {
+			if !candidate.Uncertain {
+				t.Fatal("invalid date candidate should be uncertain")
+			}
+			if candidate.UncertaintyReason == "" {
+				t.Fatal("invalid date candidate should explain uncertainty")
+			}
+			return
+		}
+	}
+	t.Fatal("missing invalid date candidate")
+}
+
 func assertCandidate(t *testing.T, draft core.ImportDraft, kind core.DraftCandidateKind, name string) {
 	t.Helper()
 	for _, candidate := range draft.Candidates {

@@ -197,18 +197,26 @@ func addDateCandidates(draft *core.ImportDraft, lines []string, primaryName stri
 			recurs = true
 		}
 		for _, value := range matches {
+			_, err := core.ParseDateOnly(value)
+			uncertain := err != nil
+			reason := ""
+			if uncertain {
+				reason = "date is not a valid YYYY-MM-DD calendar date"
+			}
 			draft.Candidates = append(draft.Candidates, core.DraftCandidate{
-				ID:             core.NewID("cand"),
-				Kind:           core.CandidateDate,
-				ContactKind:    primaryKind,
-				ContactName:    primaryName,
-				DateKind:       kind,
-				DateValue:      value,
-				DateLabel:      label,
-				RecursAnnually: recurs,
-				Private:        private,
-				Access:         accessForPrivate(private),
-				SourceExcerpt:  line,
+				ID:                core.NewID("cand"),
+				Kind:              core.CandidateDate,
+				ContactKind:       primaryKind,
+				ContactName:       primaryName,
+				DateKind:          kind,
+				DateValue:         value,
+				DateLabel:         label,
+				RecursAnnually:    recurs,
+				Private:           private,
+				Access:            accessForPrivate(private),
+				SourceExcerpt:     line,
+				Uncertain:         uncertain,
+				UncertaintyReason: reason,
 			})
 		}
 	}

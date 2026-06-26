@@ -89,11 +89,14 @@ ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, name = excluded.name, summar
 	})
 }
 
-func (s *Store) FindContactByName(ctx context.Context, name string) (core.Contact, error) {
+func (s *Store) FindContactByName(ctx context.Context, name string, access core.AccessScope) (core.Contact, error) {
 	name = core.NormalizeName(name)
+	if access == "" {
+		access = core.AccessProfessional
+	}
 	var c core.Contact
 	var created string
-	err := s.queryRow(ctx, `SELECT id, kind, name, summary, access, created_at FROM contacts WHERE lower(name) = lower(?)`, name).
+	err := s.queryRow(ctx, `SELECT id, kind, name, summary, access, created_at FROM contacts WHERE lower(name) = lower(?) AND access = ?`, name, access).
 		Scan(&c.ID, &c.Kind, &c.Name, &c.Summary, &c.Access, &created)
 	if errors.Is(err, sql.ErrNoRows) {
 		return core.Contact{}, core.ErrNotFound
@@ -158,15 +161,25 @@ func (s *Store) SaveNote(ctx context.Context, note core.Note) error {
 		note.CreatedAt = time.Now().UTC()
 	}
 	body := note.Body
-	if note.Private {
+	provenance := note.Provenance
+	if noteHasPrivateContent(note) {
 		if s.protection == nil {
 			return core.ErrProtectionProviderRequired
 		}
-		protected, err := s.protection.Protect(ctx, note.Body)
-		if err != nil {
-			return err
+		if note.Private {
+			protected, err := s.protection.Protect(ctx, note.Body)
+			if err != nil {
+				return err
+			}
+			body = protected
 		}
-		body = protected
+		if provenance.SourceExcerpt != "" {
+			protected, err := protectPlain(ctx, s.protection, provenance.SourceExcerpt)
+			if err != nil {
+				return err
+			}
+			provenance.SourceExcerpt = protected
+		}
 	}
 	return s.withConn(func(conn execQuerier) error {
 		_, err := conn.ExecContext(ctx, `
@@ -174,8 +187,8 @@ INSERT INTO notes (id, contact_id, title, body, private, access, source_type, so
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET title = excluded.title, body = excluded.body, private = excluded.private, access = excluded.access`,
 			note.ID, note.ContactID, note.Title, body, boolInt(note.Private), note.Access,
-			note.Provenance.SourceType, note.Provenance.SourcePath, note.Provenance.SourceAnchor, note.Provenance.SourceExcerpt,
-			note.Provenance.ImportedAt.Format(time.RFC3339Nano), note.CreatedAt.Format(time.RFC3339Nano))
+			provenance.SourceType, provenance.SourcePath, provenance.SourceAnchor, provenance.SourceExcerpt,
+			provenance.ImportedAt.Format(time.RFC3339Nano), note.CreatedAt.Format(time.RFC3339Nano))
 		return err
 	})
 }
@@ -205,6 +218,16 @@ func (s *Store) ListNotes(ctx context.Context, contactID core.ID, policy core.Po
 			}
 			note.Body = body
 		}
+		if note.Provenance.SourceExcerpt != "" && strings.HasPrefix(note.Provenance.SourceExcerpt, "protected:") {
+			if s.protection == nil {
+				return nil, core.ErrProtectionProviderRequired
+			}
+			excerpt, err := revealProtected(ctx, s.protection, note.Provenance.SourceExcerpt)
+			if err != nil {
+				return nil, err
+			}
+			note.Provenance.SourceExcerpt = excerpt
+		}
 		notes = append(notes, note)
 	}
 	return notes, rows.Err()
@@ -220,14 +243,35 @@ func (s *Store) SaveRelationship(ctx context.Context, relationship core.Relation
 	if relationship.CreatedAt.IsZero() {
 		relationship.CreatedAt = time.Now().UTC()
 	}
+	summary := relationship.Summary
+	provenance := relationship.Provenance
+	if relationship.Access == core.AccessPrivate && (summary != "" || provenance.SourceExcerpt != "") {
+		if s.protection == nil {
+			return core.ErrProtectionProviderRequired
+		}
+		if summary != "" {
+			protected, err := protectPlain(ctx, s.protection, summary)
+			if err != nil {
+				return err
+			}
+			summary = protected
+		}
+		if provenance.SourceExcerpt != "" {
+			protected, err := protectPlain(ctx, s.protection, provenance.SourceExcerpt)
+			if err != nil {
+				return err
+			}
+			provenance.SourceExcerpt = protected
+		}
+	}
 	return s.withConn(func(conn execQuerier) error {
 		_, err := conn.ExecContext(ctx, `
 INSERT INTO relationships (id, from_contact_id, to_contact_id, kind, summary, access, source_type, source_path, source_anchor, source_excerpt, imported_at, created_at)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, summary = excluded.summary, access = excluded.access`,
-			relationship.ID, relationship.FromContactID, relationship.ToContactID, relationship.Kind, relationship.Summary, relationship.Access,
-			relationship.Provenance.SourceType, relationship.Provenance.SourcePath, relationship.Provenance.SourceAnchor, relationship.Provenance.SourceExcerpt,
-			relationship.Provenance.ImportedAt.Format(time.RFC3339Nano), relationship.CreatedAt.Format(time.RFC3339Nano))
+			relationship.ID, relationship.FromContactID, relationship.ToContactID, relationship.Kind, summary, relationship.Access,
+			provenance.SourceType, provenance.SourcePath, provenance.SourceAnchor, provenance.SourceExcerpt,
+			provenance.ImportedAt.Format(time.RFC3339Nano), relationship.CreatedAt.Format(time.RFC3339Nano))
 		return err
 	})
 }
@@ -249,6 +293,26 @@ func (s *Store) ListRelationships(ctx context.Context, contactID core.ID, policy
 		r.Provenance.ImportedAt = parseTime(imported)
 		r.CreatedAt = parseTime(created)
 		if policy.Allows(r.Access, false) {
+			if r.Summary != "" && strings.HasPrefix(r.Summary, "protected:") {
+				if s.protection == nil {
+					return nil, core.ErrProtectionProviderRequired
+				}
+				summary, err := revealProtected(ctx, s.protection, r.Summary)
+				if err != nil {
+					return nil, err
+				}
+				r.Summary = summary
+			}
+			if r.Provenance.SourceExcerpt != "" && strings.HasPrefix(r.Provenance.SourceExcerpt, "protected:") {
+				if s.protection == nil {
+					return nil, core.ErrProtectionProviderRequired
+				}
+				excerpt, err := revealProtected(ctx, s.protection, r.Provenance.SourceExcerpt)
+				if err != nil {
+					return nil, err
+				}
+				r.Provenance.SourceExcerpt = excerpt
+			}
 			relationships = append(relationships, r)
 		}
 	}
@@ -265,6 +329,17 @@ func (s *Store) SaveDate(ctx context.Context, date core.ImportantDate) error {
 	if date.CreatedAt.IsZero() {
 		date.CreatedAt = time.Now().UTC()
 	}
+	provenance := date.Provenance
+	if (date.PrivateContext || date.Access == core.AccessPrivate) && provenance.SourceExcerpt != "" {
+		if s.protection == nil {
+			return core.ErrProtectionProviderRequired
+		}
+		protected, err := protectPlain(ctx, s.protection, provenance.SourceExcerpt)
+		if err != nil {
+			return err
+		}
+		provenance.SourceExcerpt = protected
+	}
 	return s.withConn(func(conn execQuerier) error {
 		_, err := conn.ExecContext(ctx, `
 INSERT INTO important_dates (id, contact_id, kind, label, date_value, recurs_annually, access, private_context, context_note_title, source_type, source_path, source_anchor, source_excerpt, imported_at, created_at)
@@ -272,8 +347,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, label = excluded.label, date_value = excluded.date_value, recurs_annually = excluded.recurs_annually, access = excluded.access`,
 			date.ID, date.ContactID, date.Kind, date.Label, core.DateOnly(date.Date), boolInt(date.RecursAnnually), date.Access,
 			boolInt(date.PrivateContext), date.ContextNoteTitle,
-			date.Provenance.SourceType, date.Provenance.SourcePath, date.Provenance.SourceAnchor, date.Provenance.SourceExcerpt,
-			date.Provenance.ImportedAt.Format(time.RFC3339Nano), date.CreatedAt.Format(time.RFC3339Nano))
+			provenance.SourceType, provenance.SourcePath, provenance.SourceAnchor, provenance.SourceExcerpt,
+			provenance.ImportedAt.Format(time.RFC3339Nano), date.CreatedAt.Format(time.RFC3339Nano))
 		return err
 	})
 }
@@ -311,6 +386,16 @@ func (s *Store) ListDates(ctx context.Context, filter core.DateFilter) ([]core.I
 		d.CreatedAt = parseTime(created)
 		if !filter.Policy.Allows(d.Access, d.PrivateContext) {
 			continue
+		}
+		if d.Provenance.SourceExcerpt != "" && strings.HasPrefix(d.Provenance.SourceExcerpt, "protected:") {
+			if s.protection == nil {
+				return nil, core.ErrProtectionProviderRequired
+			}
+			excerpt, err := revealProtected(ctx, s.protection, d.Provenance.SourceExcerpt)
+			if err != nil {
+				return nil, err
+			}
+			d.Provenance.SourceExcerpt = excerpt
 		}
 		dates = append(dates, d)
 	}
@@ -530,6 +615,10 @@ func draftHasPrivateContent(draft core.ImportDraft) bool {
 		}
 	}
 	return false
+}
+
+func noteHasPrivateContent(note core.Note) bool {
+	return note.Private || note.Access == core.AccessPrivate
 }
 
 func protectPlain(ctx context.Context, provider core.ProtectionProvider, value string) (string, error) {

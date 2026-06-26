@@ -244,16 +244,16 @@ func ensureContact(ctx context.Context, repo core.Repository, name string, kind 
 	if name == "" {
 		return core.Contact{}, fmt.Errorf("%w: contact name is required", core.ErrInvalid)
 	}
-	if existing, err := repo.FindContactByName(ctx, name); err == nil {
+	if access == "" {
+		access = core.AccessProfessional
+	}
+	if existing, err := repo.FindContactByName(ctx, name, access); err == nil {
 		return existing, nil
 	} else if !errors.Is(err, core.ErrNotFound) {
 		return core.Contact{}, err
 	}
 	if kind == "" {
 		kind = core.ContactPerson
-	}
-	if access == "" {
-		access = core.AccessProfessional
 	}
 	contact := core.Contact{
 		ID:        core.NewID("contact"),

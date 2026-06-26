@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -19,7 +20,17 @@ func TestMigrationsAreIdempotent(t *testing.T) {
 	if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&count); err != nil {
 		t.Fatal(err)
 	}
-	if count != 1 {
-		t.Fatalf("migration count = %d, want 1", count)
+	files, err := migrationFiles.ReadDir("schema")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := 0
+	for _, file := range files {
+		if !file.IsDir() && strings.HasSuffix(file.Name(), ".sql") {
+			want++
+		}
+	}
+	if count != want {
+		t.Fatalf("migration count = %d, want %d", count, want)
 	}
 }

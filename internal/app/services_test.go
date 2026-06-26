@@ -40,10 +40,10 @@ func TestAcceptDraftCreatesCanonicalRecordsAndEditsName(t *testing.T) {
 	if accepted.Draft.Status != core.DraftAccepted {
 		t.Fatalf("status = %s", accepted.Draft.Status)
 	}
-	if _, err := store.FindContactByName(ctx, "Ada Byron"); err != nil {
+	if _, err := store.FindContactByName(ctx, "Ada Byron", core.AccessProfessional); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.FindContactByName(ctx, "Analytical Engines"); err != nil {
+	if _, err := store.FindContactByName(ctx, "Analytical Engines", core.AccessProfessional); err != nil {
 		t.Fatal(err)
 	}
 	noop, err := application.AcceptDraft(ctx, draft.ID, DraftEdits{})
@@ -75,7 +75,7 @@ func TestSavePrivateDraftRequiresProtectionProvider(t *testing.T) {
 	if !errors.Is(err, core.ErrProtectionProviderRequired) {
 		t.Fatalf("expected provider error, got %v", err)
 	}
-	if _, err := store.FindContactByName(ctx, "Private Contact"); !errors.Is(err, core.ErrNotFound) {
+	if _, err := store.FindContactByName(ctx, "Private Contact", core.AccessProfessional); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("private draft should not partially accept contact, got %v", err)
 	}
 }
@@ -155,7 +155,7 @@ func TestRepeatedImportAcceptanceUpsertsCanonicalFacts(t *testing.T) {
 	if len(contacts) != 2 {
 		t.Fatalf("contacts = %d, want 2", len(contacts))
 	}
-	ada, err := store.FindContactByName(ctx, "Ada Lovelace")
+	ada, err := store.FindContactByName(ctx, "Ada Lovelace", core.AccessProfessional)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -179,6 +179,62 @@ func TestRepeatedImportAcceptanceUpsertsCanonicalFacts(t *testing.T) {
 	}
 	if len(dates) != 2 {
 		t.Fatalf("dates = %d, want 2", len(dates))
+	}
+}
+
+func TestAcceptDraftKeepsSameNameContactsSeparateByAccessScope(t *testing.T) {
+	ctx := context.Background()
+	store, err := sqlite.Open(ctx, t.TempDir()+"/meshycrm.sqlite", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	application := New(store)
+	privateContact := core.Contact{
+		ID:        "contact_private_ada",
+		Kind:      core.ContactPerson,
+		Name:      "Ada",
+		Access:    core.AccessPrivate,
+		CreatedAt: time.Now(),
+	}
+	if err := store.SaveContact(ctx, privateContact); err != nil {
+		t.Fatal(err)
+	}
+	draft, err := application.SaveDraft(ctx, core.ImportDraft{
+		ID:          "draft_professional_ada",
+		SourcePath:  "ada.md",
+		SourceTitle: "Ada",
+		RawMarkdown: "# Ada",
+		Status:      core.DraftPending,
+		Candidates: []core.DraftCandidate{{
+			ID:          "cand_professional_ada",
+			Kind:        core.CandidateContact,
+			ContactKind: core.ContactPerson,
+			ContactName: "Ada",
+			Access:      core.AccessProfessional,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := application.AcceptDraft(ctx, draft.ID, DraftEdits{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(accepted.Contacts) != 1 {
+		t.Fatalf("accepted contacts = %#v", accepted.Contacts)
+	}
+	if accepted.Contacts[0].ID == privateContact.ID {
+		t.Fatal("professional candidate reused private contact identity")
+	}
+	if accepted.Contacts[0].Access != core.AccessProfessional {
+		t.Fatalf("accepted access = %s", accepted.Contacts[0].Access)
+	}
+	if got, err := store.FindContactByName(ctx, "Ada", core.AccessPrivate); err != nil || got.ID != privateContact.ID {
+		t.Fatalf("private contact lookup = %#v, %v", got, err)
+	}
+	if got, err := store.FindContactByName(ctx, "Ada", core.AccessProfessional); err != nil || got.ID == privateContact.ID {
+		t.Fatalf("professional contact lookup = %#v, %v", got, err)
 	}
 }
 

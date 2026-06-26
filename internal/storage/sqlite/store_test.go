@@ -99,8 +99,104 @@ func TestPrivateNoteFailsWithoutProtectionAndRollsBackTransaction(t *testing.T) 
 	if !errors.Is(err, core.ErrProtectionProviderRequired) {
 		t.Fatalf("expected protection provider error, got %v", err)
 	}
-	if _, err := store.FindContactByName(ctx, "Private Contact"); !errors.Is(err, core.ErrNotFound) {
+	if _, err := store.FindContactByName(ctx, "Private Contact", core.AccessProfessional); !errors.Is(err, core.ErrNotFound) {
 		t.Fatalf("transaction should have rolled back contact, got %v", err)
+	}
+}
+
+func TestPrivateProvenanceExcerptsAreStoredProtected(t *testing.T) {
+	ctx := context.Background()
+	provider, err := core.NewPassphraseProtection("secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := Open(ctx, t.TempDir()+"/meshycrm.sqlite", provider)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	contact := core.Contact{ID: "contact_private", Kind: core.ContactPerson, Name: "Private Contact", Access: core.AccessPrivate, CreatedAt: time.Now()}
+	if err := store.SaveContact(ctx, contact); err != nil {
+		t.Fatal(err)
+	}
+	secretExcerpt := "Private note body from source"
+	if err := store.SaveNote(ctx, core.Note{
+		ID:        "note_private_excerpt",
+		ContactID: contact.ID,
+		Title:     "Private",
+		Body:      "secret body",
+		Private:   true,
+		Access:    core.AccessPrivate,
+		Provenance: core.Provenance{
+			SourceExcerpt: secretExcerpt,
+		},
+		CreatedAt: time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SaveRelationship(ctx, core.Relationship{
+		ID:            "rel_private_excerpt",
+		FromContactID: contact.ID,
+		ToContactID:   contact.ID,
+		Kind:          core.RelationshipReference,
+		Summary:       secretExcerpt,
+		Access:        core.AccessPrivate,
+		Provenance:    core.Provenance{SourceExcerpt: secretExcerpt},
+		CreatedAt:     time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	when, _ := core.ParseDateOnly("2026-07-01")
+	if err := store.SaveDate(ctx, core.ImportantDate{
+		ID:             "date_private_excerpt",
+		ContactID:      contact.ID,
+		Kind:           core.DateFollowUp,
+		Label:          "Follow-up",
+		Date:           when,
+		Access:         core.AccessPrivate,
+		PrivateContext: true,
+		Provenance:     core.Provenance{SourceExcerpt: secretExcerpt},
+		CreatedAt:      time.Now(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []string{
+		`SELECT source_excerpt FROM notes WHERE id = 'note_private_excerpt'`,
+		`SELECT summary FROM relationships WHERE id = 'rel_private_excerpt'`,
+		`SELECT source_excerpt FROM relationships WHERE id = 'rel_private_excerpt'`,
+		`SELECT source_excerpt FROM important_dates WHERE id = 'date_private_excerpt'`,
+	} {
+		var raw string
+		if err := store.db.QueryRowContext(ctx, query).Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(raw, secretExcerpt) {
+			t.Fatalf("private provenance excerpt stored in plaintext: %q", raw)
+		}
+	}
+	notes, err := store.ListNotes(ctx, contact.ID, core.PrivatePolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 1 || notes[0].Provenance.SourceExcerpt != secretExcerpt {
+		t.Fatalf("note provenance did not reveal: %#v", notes)
+	}
+	relationships, err := store.ListRelationships(ctx, contact.ID, core.PrivatePolicy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(relationships) != 1 || relationships[0].Provenance.SourceExcerpt != secretExcerpt {
+		t.Fatalf("relationship provenance did not reveal: %#v", relationships)
+	}
+	if relationships[0].Summary != secretExcerpt {
+		t.Fatalf("relationship summary did not reveal: %#v", relationships)
+	}
+	dates, err := store.ListDates(ctx, core.DateFilter{Policy: core.PrivatePolicy()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dates) != 1 || dates[0].Provenance.SourceExcerpt != secretExcerpt {
+		t.Fatalf("date provenance did not reveal: %#v", dates)
 	}
 }
 
